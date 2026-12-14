@@ -296,10 +296,16 @@ describe('Storage & Business Rules Engine', () => {
     const usage = storageService.getStorageQuotaUsage();
     expect(usage).toBeDefined();
     expect(usage.usedBytes).toBeGreaterThanOrEqual(0);
-    expect(usage.totalBytes).toBe(5 * 1024 * 1024);
+    expect(usage.totalBytes).toBe(100 * 1024 * 1024);
     expect(usage.usedPercent).toBeGreaterThanOrEqual(0);
     expect(usage.usedPercent).toBeLessThanOrEqual(100);
     expect(typeof usage.formattedUsed).toBe('string');
+  });
+
+  it('starts with empty dummy registries (no hardcoded salesmen or suppliers)', () => {
+    expect(storageService.getSalesmen()).toEqual([]);
+    expect(storageService.getSavedSuppliers()).toEqual([]);
+    expect(storageService.getSavedCustomers()).toEqual([]);
   });
 });
 

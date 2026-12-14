@@ -187,6 +187,10 @@ export const SettingsPage: React.FC = () => {
   // Local Storage Quota & Monitoring State (Feature 20)
   const [quota, setQuota] = useState(() => storageService.getStorageQuotaUsage());
 
+  React.useEffect(() => {
+    storageService.getDetailedStorageQuotaUsage().then(setQuota).catch(() => {});
+  }, []);
+
   // Customer Management State (Feature 1)
   const [customerSearch, setCustomerSearch] = useState('');
   const [newCustomerName, setNewCustomerName] = useState('');
@@ -581,17 +585,20 @@ export const SettingsPage: React.FC = () => {
                 Browser Local Storage & Quota Monitor
               </h2>
               <span className="text-xs text-apple-gray-500 dark:text-apple-gray-400 block">
-                Tracks offline device storage utilization against the standard 5MB browser quota
+                Tracks offline IndexedDB & local browser storage utilization against the 100 MB quota
               </span>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-mono font-bold text-apple-gray-600 dark:text-apple-gray-300">
-              {quota.formattedUsed} / 5.00 MB ({quota.usedPercent}%)
+              {quota.formattedUsed} / 100.00 MB ({quota.usedPercent}%)
             </span>
             <button
               type="button"
-              onClick={() => setQuota(storageService.getStorageQuotaUsage())}
+              onClick={() => {
+                setQuota(storageService.getStorageQuotaUsage());
+                storageService.getDetailedStorageQuotaUsage().then(setQuota).catch(() => {});
+              }}
               className="p-1.5 rounded-lg text-apple-gray-400 hover:text-apple-gray-600 transition-colors"
               title="Refresh storage calculation"
             >
@@ -616,8 +623,8 @@ export const SettingsPage: React.FC = () => {
           </div>
           <div className="flex justify-between text-[11px] text-apple-gray-400 font-mono">
             <span>0 MB</span>
-            <span>2.5 MB (50%)</span>
-            <span>5.0 MB (Browser Quota Limit)</span>
+            <span>50 MB (50%)</span>
+            <span>100.0 MB (Browser Storage Limit)</span>
           </div>
         </div>
 
@@ -628,7 +635,7 @@ export const SettingsPage: React.FC = () => {
             <div className="space-y-1 text-xs">
               <strong className="block font-bold">Local Storage Quota Warning ({quota.usedPercent}% utilized)</strong>
               <p className="text-[11px] opacity-90 leading-relaxed">
-                Browser storage is approaching the 5MB limit. To avoid QuotaExceededError or silent data truncation, please sync your closing statements to Cloud Firestore or download a safety backup.
+                Browser storage is approaching the 100 MB limit. Please sync your closing statements to Cloud Firestore or download a safety backup.
               </p>
               <div className="pt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -696,7 +703,7 @@ export const SettingsPage: React.FC = () => {
           <input
             type="text"
             required
-            placeholder="Register new customer name (e.g. DAR AL HAJRA)..."
+            placeholder="Register new customer name..."
             value={newCustomerName}
             onChange={e => setNewCustomerName(e.target.value)}
             className="flex-1 h-9 px-3 rounded-cupertino-input bg-apple-gray-50 dark:bg-white/[0.04] border border-black/10 dark:border-white/10 text-xs font-bold"
@@ -916,16 +923,29 @@ export const SettingsPage: React.FC = () => {
                             <>
                               <button
                                 type="button"
-                                onClick={() => updateUser(u.id, { is_active: !u.is_active })}
+                                onClick={async () => {
+                                  const res = await updateUser(u.id, { is_active: !u.is_active });
+                                  setUserFeedback({
+                                    type: res.success ? 'success' : 'error',
+                                    message: res.message || 'User status updated.'
+                                  });
+                                }}
                                 className="px-2 py-1 rounded-lg text-[11px] font-bold bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] text-apple-gray-700 dark:text-apple-gray-300"
                               >
                                 {u.is_active ? 'Deactivate' : 'Activate'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (window.confirm(`Delete account "${u.name}" (@${u.username})?`)) {
-                                    deleteUser(u.id);
+                                onClick={async () => {
+                                  const confirmMsg = isSelf
+                                    ? `Delete your own account "${u.name}" (@${u.username})? You will be signed out to log in with your other administrator account.`
+                                    : `Delete account "${u.name}" (@${u.username})?`;
+                                  if (window.confirm(confirmMsg)) {
+                                    const res = await deleteUser(u.id);
+                                    setUserFeedback({
+                                      type: res.success ? 'success' : 'error',
+                                      message: res.message || (res.success ? 'User deleted.' : 'Could not delete user.')
+                                    });
                                   }
                                 }}
                                 className="p-1 rounded-lg text-rose-600 hover:bg-rose-500/10 transition-colors inline-block"
@@ -963,7 +983,7 @@ export const SettingsPage: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. john or cashier_m7"
+                  placeholder="e.g. cashier_m7"
                   value={newUsername}
                   onChange={e => setNewUsername(e.target.value)}
                   className="w-full h-10 px-3 text-xs rounded-cupertino-input bg-white dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.1]"
@@ -977,7 +997,7 @@ export const SettingsPage: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. John - Branch A"
+                  placeholder="e.g. Cashier - Branch A"
                   value={newName}
                   onChange={e => setNewName(e.target.value)}
                   className="w-full h-10 px-3 text-xs rounded-cupertino-input bg-white dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.1]"
@@ -1671,7 +1691,7 @@ export const SettingsPage: React.FC = () => {
                       type="text"
                       value={editBranchIncharge}
                       onChange={e => setEditBranchIncharge(e.target.value)}
-                      placeholder="e.g. John / Branch Manager"
+                      placeholder="e.g. Branch Manager"
                       className="w-full h-10 px-3 rounded-cupertino-input bg-apple-gray-50 dark:bg-black/20 border border-black/10 dark:border-white/10"
                     />
                   </div>

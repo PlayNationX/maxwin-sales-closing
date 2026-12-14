@@ -37,6 +37,14 @@ import {
   isCloudConfigured
 } from './firebase';
 import { authService } from './authService';
+import {
+  STORAGE_QUOTA_LIMIT_BYTES,
+  idbSetItem,
+  idbRemoveItem,
+  idbGetAllEntries,
+  idbClearAll,
+  getIndexedDbUsedBytes
+} from './indexedDbStorage';
 
 const STORAGE_KEYS = {
   CLOSINGS: 'maxwin_sales_closings_v2',
@@ -110,24 +118,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appearance: 'system'
 };
 
-export const DEFAULT_SALESMEN = ['JOHN', 'DAVID', 'SARAH', 'ALEX'];
+export const DEFAULT_SALESMEN: string[] = [];
 
-export const DEFAULT_SALESMEN_OBJECTS: Salesman[] = [
-  { id: 'salesman-1', name: 'JOHN', branch_id: 'all', is_active: true },
-  { id: 'salesman-2', name: 'DAVID', branch_id: 'all', is_active: true },
-  { id: 'salesman-3', name: 'SARAH', branch_id: 'all', is_active: true },
-  { id: 'salesman-4', name: 'ALEX', branch_id: 'all', is_active: true }
-];
+export const DEFAULT_SALESMEN_OBJECTS: Salesman[] = [];
 
 export const DEFAULT_CUSTOMERS: string[] = [];
 
-export const DEFAULT_SUPPLIERS = [
-  'QMP',
-  'POWER MOVER',
-  'SUPER ROYAL',
-  'FIRST EMIRATES',
-  'UNREGISTER 18301'
-];
+export const DEFAULT_SUPPLIERS: string[] = [];
 
 export const EXPENSE_CATEGORIES = [
   'Petrol Bike/Car',
@@ -140,15 +137,84 @@ export const EXPENSE_CATEGORIES = [
 ];
 
 class StorageService {
+  private memoryMirror = new Map<string, string>();
+  private localStorageOverflowedKeys = new Set<string>();
+
   private isStorageAvailable(): boolean {
     return typeof localStorage !== 'undefined';
+  }
+
+  private safeGetItem(key: string): string | null {
+    if (this.isStorageAvailable()) {
+      try {
+        const direct = localStorage.getItem(key);
+        if (direct !== null) return direct;
+      } catch {
+        // Fallback to memoryMirror if localStorage fails
+      }
+    }
+    if (this.localStorageOverflowedKeys.has(key)) {
+      return this.memoryMirror.get(key) ?? null;
+    }
+    return null;
+  }
+
+  private safeSetItem(key: string, value: string): void {
+    this.memoryMirror.set(key, value);
+    // Mirror persistently to IndexedDB (100 MB+ browser capacity)
+    idbSetItem(key, value).catch(() => {});
+
+    if (this.isStorageAvailable()) {
+      try {
+        localStorage.setItem(key, value);
+        this.localStorageOverflowedKeys.delete(key);
+      } catch (err) {
+        // Beyond ~5MB localStorage browser cap: keep safely in memoryMirror + IndexedDB
+        this.localStorageOverflowedKeys.add(key);
+        console.warn(`localStorage cap reached for ${key}; stored in 100 MB IndexedDB vault instead.`, err);
+      }
+    }
+  }
+
+  private safeRemoveItem(key: string): void {
+    this.memoryMirror.delete(key);
+    this.localStorageOverflowedKeys.delete(key);
+    idbRemoveItem(key).catch(() => {});
+    if (this.isStorageAvailable()) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  /**
+   * Hydrates memoryMirror and localStorage from the 100 MB IndexedDB vault on startup.
+   */
+  async hydrateFromIndexedDB(): Promise<void> {
+    const entries = await idbGetAllEntries();
+    for (const [key, val] of Object.entries(entries)) {
+      if (!key.startsWith('maxwin_')) continue;
+      this.memoryMirror.set(key, val);
+      if (this.isStorageAvailable()) {
+        try {
+          const existing = localStorage.getItem(key);
+          if (existing === null) {
+            localStorage.setItem(key, val);
+          }
+        } catch {
+          this.localStorageOverflowedKeys.add(key);
+        }
+      }
+    }
   }
 
   // --- Settings & PIN ---
   getSettings(): AppSettings {
     if (!this.isStorageAvailable()) return DEFAULT_SETTINGS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      const data = this.safeGetItem(STORAGE_KEYS.SETTINGS);
       if (!data) {
         return DEFAULT_SETTINGS;
       }
@@ -160,12 +226,12 @@ class StorageService {
 
   saveSettingsLocally(settings: AppSettings): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    this.safeSetItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   }
 
   saveSettings(settings: AppSettings): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    this.safeSetItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     if (isCloudConfigured()) {
       saveSettingsToCloud(settings).catch(e => console.warn('Cloud settings save failed:', e));
     }
@@ -213,7 +279,7 @@ class StorageService {
   getBranches(): Branch[] {
     if (!this.isStorageAvailable()) return DEFAULT_BRANCHES;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.BRANCHES);
+      const data = this.safeGetItem(STORAGE_KEYS.BRANCHES);
       if (!data) {
         return DEFAULT_BRANCHES;
       }
@@ -226,12 +292,12 @@ class StorageService {
 
   saveBranchesLocally(branches: Branch[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
+    this.safeSetItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
   }
 
   saveBranches(branches: Branch[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
+    this.safeSetItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
     if (isCloudConfigured()) {
       saveBranchesToCloud(branches).catch(e => console.warn('Cloud branches save failed:', e));
     }
@@ -239,20 +305,20 @@ class StorageService {
 
   getActiveBranchId(): string {
     if (!this.isStorageAvailable()) return DEFAULT_BRANCHES[0].id;
-    const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_BRANCH);
+    const stored = this.safeGetItem(STORAGE_KEYS.ACTIVE_BRANCH);
     const branches = this.getBranches();
     if (stored && branches.some(b => b.id === stored && b.is_active)) {
       return stored;
     }
     const def = branches.find(b => b.is_default && b.is_active) || branches[0];
     const id = def ? def.id : 'branch-a-m7';
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_BRANCH, id);
+    this.safeSetItem(STORAGE_KEYS.ACTIVE_BRANCH, id);
     return id;
   }
 
   setActiveBranchId(branchId: string): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_BRANCH, branchId);
+    this.safeSetItem(STORAGE_KEYS.ACTIVE_BRANCH, branchId);
   }
 
   updateBranch(id: string, updates: Partial<Branch>): void {
@@ -317,7 +383,7 @@ class StorageService {
   getClosings(): DailyClosing[] {
     if (!this.isStorageAvailable()) return [];
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.CLOSINGS);
+      const data = this.safeGetItem(STORAGE_KEYS.CLOSINGS);
       if (!data) return [];
       const closings: DailyClosing[] = JSON.parse(data);
       if (!Array.isArray(closings)) return [];
@@ -330,7 +396,7 @@ class StorageService {
       });
 
       if (anyChanged) {
-        localStorage.setItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(sanitizedClosings));
+        this.safeSetItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(sanitizedClosings));
       }
 
       return sanitizedClosings;
@@ -342,7 +408,7 @@ class StorageService {
   saveClosings(closings: DailyClosing[]): void {
     if (!this.isStorageAvailable()) return;
     const sanitized = closings.map(c => this.sanitizeClosing(c).sanitized);
-    localStorage.setItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(sanitized));
+    this.safeSetItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(sanitized));
   }
 
   getClosingByDateAndBranch(date: string, branchId: string): DailyClosing | undefined {
@@ -501,18 +567,16 @@ class StorageService {
         }
       }
 
-      // 4. Salesmen (Sync and Auto-Seed from Closings if empty)
+      // 4. Salesmen (Sync and Auto-Seed from Real Closings ONLY if empty)
       const cloudSalesmen = await getSalesmenFromCloud();
       const localSalesmen = this.getSalesmen();
-      const localHasOnlyDefaultSalesmen = localSalesmen.length === 4 &&
-        localSalesmen.every((s, idx) => s.name === DEFAULT_SALESMEN[idx]);
 
       if (cloudSalesmen && cloudSalesmen.length > 0) {
         this.saveSalesmenLocally(cloudSalesmen);
-      } else if (!localHasOnlyDefaultSalesmen && localSalesmen.length > 0) {
+      } else if (localSalesmen.length > 0) {
         await saveSalesmenToCloud(localSalesmen).catch(() => {});
       } else {
-        // Auto-seed salesmen from merged closings if cloud has no custom list
+        // Auto-seed salesmen from actual merged closings if both cloud and local are empty
         const salesmenNames = new Set<string>();
         merged.forEach(c => {
           (c.pending_customer_entries || []).forEach(p => p.salesman && salesmenNames.add(p.salesman.trim()));
@@ -573,23 +637,24 @@ class StorageService {
         }
       }
 
-      // 7. Suppliers
+      // 7. Suppliers (Sync and Auto-Seed from Real Closings ONLY if empty)
       const cloudSuppliers = await getSuppliersFromCloud();
       const localSuppliers = this.getSavedSuppliers();
-      const localHasDefaultSuppliers = JSON.stringify(localSuppliers) === JSON.stringify(DEFAULT_SUPPLIERS);
 
       if (cloudSuppliers && cloudSuppliers.length > 0) {
         this.saveSuppliersLocally(cloudSuppliers);
-      } else if (!localHasDefaultSuppliers && localSuppliers.length > 0) {
+      } else if (localSuppliers.length > 0) {
         await saveSuppliersToCloud(localSuppliers).catch(() => {});
       } else {
-        const supSet = new Set<string>(DEFAULT_SUPPLIERS);
+        const supSet = new Set<string>();
         merged.forEach(c => {
           (c.purchases_entries || []).forEach(p => p.supplier && supSet.add(p.supplier.trim()));
         });
         const seededSuppliers = Array.from(supSet).filter(Boolean);
-        this.saveSuppliersLocally(seededSuppliers);
-        await saveSuppliersToCloud(seededSuppliers).catch(() => {});
+        if (seededSuppliers.length > 0) {
+          this.saveSuppliersLocally(seededSuppliers);
+          await saveSuppliersToCloud(seededSuppliers).catch(() => {});
+        }
       }
 
       return {
@@ -814,7 +879,7 @@ class StorageService {
   getSavedCustomers(): string[] {
     if (!this.isStorageAvailable()) return DEFAULT_CUSTOMERS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SAVED_CUSTOMERS);
+      const data = this.safeGetItem(STORAGE_KEYS.SAVED_CUSTOMERS);
       const list = data ? JSON.parse(data) : DEFAULT_CUSTOMERS;
       // Deduplicate case-insensitively on read
       const seen = new Set<string>();
@@ -835,8 +900,8 @@ class StorageService {
 
   saveCustomersLocally(savedCustomers: string[], inactiveCustomers: string[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.SAVED_CUSTOMERS, JSON.stringify(savedCustomers));
-    localStorage.setItem(STORAGE_KEYS.INACTIVE_CUSTOMERS, JSON.stringify(inactiveCustomers));
+    this.safeSetItem(STORAGE_KEYS.SAVED_CUSTOMERS, JSON.stringify(savedCustomers));
+    this.safeSetItem(STORAGE_KEYS.INACTIVE_CUSTOMERS, JSON.stringify(inactiveCustomers));
   }
 
   addSavedCustomer(name: string): void {
@@ -846,7 +911,7 @@ class StorageService {
     const exists = list.some(c => c.toLowerCase() === cleanName.toLowerCase());
     if (!exists) {
       list.push(cleanName);
-      localStorage.setItem(STORAGE_KEYS.SAVED_CUSTOMERS, JSON.stringify(list));
+      this.safeSetItem(STORAGE_KEYS.SAVED_CUSTOMERS, JSON.stringify(list));
       if (isCloudConfigured()) {
         saveCustomersToCloud(list, this.getInactiveCustomers()).catch(e => console.warn('Cloud customer save failed:', e));
       }
@@ -857,7 +922,7 @@ class StorageService {
   getInactiveCustomers(): string[] {
     if (!this.isStorageAvailable()) return [];
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.INACTIVE_CUSTOMERS);
+      const data = this.safeGetItem(STORAGE_KEYS.INACTIVE_CUSTOMERS);
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
@@ -879,7 +944,7 @@ class StorageService {
     if (inactive) {
       inactives.push(clean);
     }
-    localStorage.setItem(STORAGE_KEYS.INACTIVE_CUSTOMERS, JSON.stringify(inactives));
+    this.safeSetItem(STORAGE_KEYS.INACTIVE_CUSTOMERS, JSON.stringify(inactives));
     if (isCloudConfigured()) {
       saveCustomersToCloud(this.getSavedCustomers(), inactives).catch(e => console.warn('Cloud customer status save failed:', e));
     }
@@ -898,7 +963,7 @@ class StorageService {
   getSavedSuppliers(): string[] {
     if (!this.isStorageAvailable()) return DEFAULT_SUPPLIERS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SAVED_SUPPLIERS);
+      const data = this.safeGetItem(STORAGE_KEYS.SAVED_SUPPLIERS);
       const list = data ? JSON.parse(data) : DEFAULT_SUPPLIERS;
       const seen = new Set<string>();
       const deduped: string[] = [];
@@ -918,7 +983,7 @@ class StorageService {
 
   saveSuppliersLocally(suppliers: string[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.SAVED_SUPPLIERS, JSON.stringify(suppliers));
+    this.safeSetItem(STORAGE_KEYS.SAVED_SUPPLIERS, JSON.stringify(suppliers));
   }
 
   addSavedSupplier(name: string): void {
@@ -928,7 +993,7 @@ class StorageService {
     const exists = list.some(s => s.toLowerCase() === cleanName.toLowerCase());
     if (!exists) {
       list.push(cleanName);
-      localStorage.setItem(STORAGE_KEYS.SAVED_SUPPLIERS, JSON.stringify(list));
+      this.safeSetItem(STORAGE_KEYS.SAVED_SUPPLIERS, JSON.stringify(list));
       if (isCloudConfigured()) {
         saveSuppliersToCloud(list).catch(e => console.warn('Cloud supplier save failed:', e));
       }
@@ -936,14 +1001,15 @@ class StorageService {
   }
 
   getSalesmen(): Salesman[] {
-    if (!this.isStorageAvailable()) return DEFAULT_SALESMEN_OBJECTS;
+    if (!this.isStorageAvailable()) return [];
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SAVED_SALESMEN);
+      const data = this.safeGetItem(STORAGE_KEYS.SAVED_SALESMEN);
       if (!data) {
-        return DEFAULT_SALESMEN_OBJECTS;
+        return [];
       }
       const parsed = JSON.parse(data);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0) return [];
         if (typeof parsed[0] === 'string') {
           // Migrate legacy string array to Salesman[]
           const migrated: Salesman[] = parsed.map((name: string, idx: number) => ({
@@ -963,15 +1029,15 @@ class StorageService {
           created_at: item.created_at
         }));
       }
-      return DEFAULT_SALESMEN_OBJECTS;
+      return [];
     } catch {
-      return DEFAULT_SALESMEN_OBJECTS;
+      return [];
     }
   }
 
   saveSalesmenLocally(salesmen: Salesman[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.SAVED_SALESMEN, JSON.stringify(salesmen));
+    this.safeSetItem(STORAGE_KEYS.SAVED_SALESMEN, JSON.stringify(salesmen));
   }
 
   saveSalesmen(salesmen: Salesman[]): void {
@@ -1093,21 +1159,24 @@ class StorageService {
     }
 
     try {
-      // 1. Wipe local closings
-      localStorage.removeItem(STORAGE_KEYS.CLOSINGS);
+      // 1. Wipe local closings & IndexedDB mirror
+      this.safeRemoveItem(STORAGE_KEYS.CLOSINGS);
 
       // 2. Wipe all custom registries, inactive guards, quick-expense tiles, holidays, and active branch
-      localStorage.removeItem(STORAGE_KEYS.SAVED_CUSTOMERS);
-      localStorage.removeItem(STORAGE_KEYS.INACTIVE_CUSTOMERS);
-      localStorage.removeItem(STORAGE_KEYS.SAVED_SUPPLIERS);
-      localStorage.removeItem(STORAGE_KEYS.SAVED_SALESMEN);
-      localStorage.removeItem(STORAGE_KEYS.QUICK_EXPENSES);
-      localStorage.removeItem(STORAGE_KEYS.UAE_HOLIDAYS);
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_BRANCH);
+      this.safeRemoveItem(STORAGE_KEYS.SAVED_CUSTOMERS);
+      this.safeRemoveItem(STORAGE_KEYS.INACTIVE_CUSTOMERS);
+      this.safeRemoveItem(STORAGE_KEYS.SAVED_SUPPLIERS);
+      this.safeRemoveItem(STORAGE_KEYS.SAVED_SALESMEN);
+      this.safeRemoveItem(STORAGE_KEYS.QUICK_EXPENSES);
+      this.safeRemoveItem(STORAGE_KEYS.UAE_HOLIDAYS);
+      this.safeRemoveItem(STORAGE_KEYS.ACTIVE_BRANCH);
+      this.memoryMirror.clear();
+      this.localStorageOverflowedKeys.clear();
+      await idbClearAll();
 
       // 3. Reset settings & branches to defaults locally
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
-      localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(DEFAULT_BRANCHES));
+      this.safeSetItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
+      this.safeSetItem(STORAGE_KEYS.BRANCHES, JSON.stringify(DEFAULT_BRANCHES));
 
       // 4. Wipe all cloud Firestore collections
       let cloudResultMsg = '';
@@ -1136,8 +1205,7 @@ class StorageService {
   }
 
   /**
-   * Feature 20: Local Storage Quota Usage & Monitoring
-   * Computes approximate byte size against typical browser 5MB limit.
+   * Feature 20: Browser Local Storage & IndexedDB Quota Usage & Monitoring (100 MB Capacity)
    */
   getStorageQuotaUsage(): {
     usedBytes: number;
@@ -1146,17 +1214,26 @@ class StorageService {
     isHighUsage: boolean;
     formattedUsed: string;
   } {
-    const totalBytes = 5 * 1024 * 1024; // 5MB standard limit
+    const totalBytes = STORAGE_QUOTA_LIMIT_BYTES; // 100 MB offline browser storage capacity
     if (!this.isStorageAvailable()) {
       return { usedBytes: 0, totalBytes, usedPercent: 0, isHighUsage: false, formattedUsed: '0 KB' };
     }
     let usedBytes = 0;
+    const countedKeys = new Set<string>();
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key) {
+          countedKeys.add(key);
           const val = localStorage.getItem(key) || '';
           usedBytes += (key.length + val.length) * 2; // UTF-16 characters = 2 bytes
+        }
+      }
+      // Also include any overflow keys stored only in the IndexedDB / memory vault
+      for (const key of this.localStorageOverflowedKeys) {
+        if (!countedKeys.has(key)) {
+          const val = this.memoryMirror.get(key) || '';
+          usedBytes += (key.length + val.length) * 2;
         }
       }
     } catch {
@@ -1167,6 +1244,30 @@ class StorageService {
       ? `${(usedBytes / (1024 * 1024)).toFixed(2)} MB`
       : `${Math.round(usedBytes / 1024)} KB`;
 
+    return {
+      usedBytes,
+      totalBytes,
+      usedPercent,
+      isHighUsage: usedPercent >= 80,
+      formattedUsed
+    };
+  }
+
+  async getDetailedStorageQuotaUsage(): Promise<{
+    usedBytes: number;
+    totalBytes: number;
+    usedPercent: number;
+    isHighUsage: boolean;
+    formattedUsed: string;
+  }> {
+    const syncQuota = this.getStorageQuotaUsage();
+    const idbBytes = await getIndexedDbUsedBytes();
+    const usedBytes = Math.max(syncQuota.usedBytes, idbBytes);
+    const totalBytes = STORAGE_QUOTA_LIMIT_BYTES;
+    const usedPercent = Math.min(100, Math.round((usedBytes / totalBytes) * 100));
+    const formattedUsed = usedBytes > 1024 * 1024
+      ? `${(usedBytes / (1024 * 1024)).toFixed(2)} MB`
+      : `${Math.round(usedBytes / 1024)} KB`;
     return {
       usedBytes,
       totalBytes,
@@ -1191,7 +1292,7 @@ class StorageService {
           session_heartbeat: heartbeat,
           last_modified_by: lastModifiedBy
         };
-        localStorage.setItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(closings));
+        this.safeSetItem(STORAGE_KEYS.CLOSINGS, JSON.stringify(closings));
       }
     } catch {
       // Ignore heartbeat update errors
@@ -1202,7 +1303,7 @@ class StorageService {
   getQuickExpenseTiles(): QuickExpenseTile[] {
     if (!this.isStorageAvailable()) return DEFAULT_QUICK_EXPENSES;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.QUICK_EXPENSES);
+      const data = this.safeGetItem(STORAGE_KEYS.QUICK_EXPENSES);
       return data ? JSON.parse(data) : DEFAULT_QUICK_EXPENSES;
     } catch {
       return DEFAULT_QUICK_EXPENSES;
@@ -1211,7 +1312,7 @@ class StorageService {
 
   saveQuickExpenseTilesLocally(tiles: QuickExpenseTile[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.QUICK_EXPENSES, JSON.stringify(tiles));
+    this.safeSetItem(STORAGE_KEYS.QUICK_EXPENSES, JSON.stringify(tiles));
   }
 
   saveQuickExpenseTiles(tiles: QuickExpenseTile[]): void {
@@ -1241,7 +1342,7 @@ class StorageService {
   getUAEHolidays(): UAEHoliday[] {
     if (!this.isStorageAvailable()) return DEFAULT_UAE_HOLIDAYS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.UAE_HOLIDAYS);
+      const data = this.safeGetItem(STORAGE_KEYS.UAE_HOLIDAYS);
       return data ? JSON.parse(data) : DEFAULT_UAE_HOLIDAYS;
     } catch {
       return DEFAULT_UAE_HOLIDAYS;
@@ -1250,7 +1351,7 @@ class StorageService {
 
   saveUAEHolidays(holidays: UAEHoliday[]): void {
     if (!this.isStorageAvailable()) return;
-    localStorage.setItem(STORAGE_KEYS.UAE_HOLIDAYS, JSON.stringify(holidays));
+    this.safeSetItem(STORAGE_KEYS.UAE_HOLIDAYS, JSON.stringify(holidays));
   }
 
   isUAEHoliday(date: string): { isHoliday: boolean; holiday?: UAEHoliday } {

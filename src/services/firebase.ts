@@ -555,24 +555,21 @@ export async function getUsersFromCloud(): Promise<UserAccount[]> {
   if (!isCloudConfigured()) return [];
   try {
     const db = getCloudFirestore();
+    // 1. Check atomic users_registry first (authoritative across add/edit/delete)
+    const regRef = doc(db, COLLECTIONS.SYSTEM_DATA, 'users_registry');
+    const regSnap = await getDoc(regRef);
+    if (regSnap.exists() && Array.isArray(regSnap.data().users) && regSnap.data().users.length > 0) {
+      return regSnap.data().users as UserAccount[];
+    }
+
+    // 2. Fallback to users collection
     const colRef = collection(db, COLLECTIONS.USERS);
     const snapshot = await getDocs(colRef);
     const users: UserAccount[] = [];
     snapshot.forEach(docSnap => {
       users.push(docSnap.data() as UserAccount);
     });
-
-    if (users.length > 0) {
-      return users;
-    }
-
-    // Fallback: check atomic users_registry
-    const regRef = doc(db, COLLECTIONS.SYSTEM_DATA, 'users_registry');
-    const regSnap = await getDoc(regRef);
-    if (regSnap.exists() && Array.isArray(regSnap.data().users)) {
-      return regSnap.data().users as UserAccount[];
-    }
-    return [];
+    return users;
   } catch (error) {
     console.error('Failed to fetch users from cloud:', error);
     return [];
@@ -580,6 +577,7 @@ export async function getUsersFromCloud(): Promise<UserAccount[]> {
 }
 
 export async function deleteUserFromCloud(userId: string): Promise<void> {
+  if (!isCloudConfigured()) return;
   try {
     const db = getCloudFirestore();
     const docRef = doc(db, COLLECTIONS.USERS, userId);

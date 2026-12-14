@@ -427,7 +427,7 @@ export const SalesClosingWizardModal: React.FC<SalesClosingWizardModalProps> = (
   const [pendDate, setPendDate] = useState(() => currentClosing?.date || currentDate);
   const [pendInv, setPendInv] = useState('');
   const [pendCust, setPendCust] = useState('');
-  const [pendSalesman, setPendSalesman] = useState(savedSalesmen[0] || 'JOHN');
+  const [pendSalesman, setPendSalesman] = useState(savedSalesmen[0] || '');
   const [pendAmt, setPendAmt] = useState('');
   const [pendNotes, setPendNotes] = useState('');
   const [editingPendingCustomer, setEditingPendingCustomer] = useState<PendingCustomerEntry | null>(null);

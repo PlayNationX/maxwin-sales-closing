@@ -98,14 +98,32 @@ describe('AuthService & Role-Based Access Control', () => {
     expect(loginRes.user?.role).toBe('cashier');
   });
 
-  it('prevents deleting the default admin account', async () => {
+  it('prevents deleting the sole admin account, but allows deleting default admin once another active admin exists', async () => {
     const users = authService.getUsers();
     const admin = users.find(u => u.username === 'admin');
     expect(admin).toBeDefined();
 
-    const deleteRes = await authService.deleteUser(admin!.id);
-    expect(deleteRes.success).toBe(false);
-    expect(deleteRes.message).toContain('primary admin account cannot be deleted');
+    // Sole active admin cannot be deleted
+    const soleDeleteRes = await authService.deleteUser(admin!.id);
+    expect(soleDeleteRes.success).toBe(false);
+    expect(soleDeleteRes.message).toContain('last remaining active administrator');
+
+    // Add a second active administrator
+    const secondAdminRes = await authService.addUser({
+      username: 'sabith_boss',
+      name: 'Sabith Boss',
+      password: 'boss_password_123',
+      role: 'admin',
+      branch_id: 'all'
+    });
+    expect(secondAdminRes.success).toBe(true);
+
+    // Now the default admin account CAN be removed cleanly
+    const deleteDefaultRes = await authService.deleteUser(admin!.id);
+    expect(deleteDefaultRes.success).toBe(true);
+    const afterUsers = authService.getUsers();
+    expect(afterUsers.some(u => u.id === admin!.id)).toBe(false);
+    expect(afterUsers.some(u => u.username === 'sabith_boss')).toBe(true);
   });
 
   it('allows complete admin profile management: changing username, name, and password', async () => {

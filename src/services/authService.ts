@@ -97,17 +97,24 @@ class AuthService {
         localUsers[0].name === 'System Administrator';
 
       if (cloudUsers.length > 0) {
-        if (localHasOnlyDefaultAdmin) {
-          // Cloud completely takes precedence over fresh default admin
-          this.saveUsersLocally(cloudUsers);
-          return cloudUsers;
+        if (localHasOnlyDefaultAdmin || cloudUsers.some(u => u.role === 'admin' && u.is_active)) {
+          // Cloud is authoritative when it contains at least one active admin
+          // Preserve newer local last_login timestamps on matching accounts only
+          const localById = new Map(localUsers.map(u => [u.id, u]));
+          const synced = cloudUsers.map(cu => {
+            const lu = localById.get(cu.id);
+            if (lu?.last_login && (!cu.last_login || lu.last_login > cu.last_login)) {
+              return { ...cu, last_login: lu.last_login };
+            }
+            return cu;
+          });
+          this.saveUsersLocally(synced);
+          return synced;
         }
 
-        // Merge: match by id
+        // Fallback merge if cloud has users but no active admin
         const mergedMap = new Map<string, UserAccount>();
-        // First put cloud
         cloudUsers.forEach(u => mergedMap.set(u.id, u));
-        // Then merge local
         localUsers.forEach(u => {
           const existing = mergedMap.get(u.id);
           if (!existing || (u.last_login && (!existing.last_login || u.last_login > existing.last_login))) {
@@ -115,7 +122,6 @@ class AuthService {
           }
         });
 
-        // Ensure at least one admin exists
         if (!Array.from(mergedMap.values()).some(u => u.role === 'admin')) {
           mergedMap.set(DEFAULT_ADMIN_USER.id, DEFAULT_ADMIN_USER);
         }
@@ -362,19 +368,27 @@ class AuthService {
       return { success: false, message: 'User not found.' };
     }
 
-    const activeAdmins = users.filter(u => u.role === 'admin' && u.is_active);
-    if (
-      user.username.toLowerCase() === 'admin' ||
-      (user.role === 'admin' && activeAdmins.length <= 1)
-    ) {
-      return { success: false, message: 'The primary admin account cannot be deleted.' };
+    const remainingActiveAdmins = users.filter(
+      u => u.id !== id && u.role === 'admin' && u.is_active
+    );
+    if (user.role === 'admin' && remainingActiveAdmins.length === 0) {
+      return {
+        success: false,
+        message: 'Cannot delete the last remaining active administrator account. Create another active administrator first.'
+      };
     }
 
     const updated = users.filter(u => u.id !== id);
     this.saveUsersLocally(updated);
 
+    const current = this.getCurrentUser();
+    if (current && current.id === id) {
+      this.logout();
+    }
+
     if (isCloudConfigured()) {
       await deleteUserFromCloud(id).catch(e => console.warn('Cloud user delete failed:', e));
+      await saveUsersToCloud(updated).catch(e => console.warn('Cloud users registry update failed:', e));
     }
 
     return { success: true, message: `User "${user.name}" removed successfully.` };

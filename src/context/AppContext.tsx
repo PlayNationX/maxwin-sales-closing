@@ -1707,6 +1707,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const res = await authService.deleteUser(id);
     if (res.success) {
       setUsers(authService.getUsers());
+      setCurrentUser(authService.getCurrentUser());
     }
     return res;
   };
@@ -1774,8 +1775,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Real-time Cloud Live Sync (Automatic across all devices)
+  // Real-time Cloud Live Sync & 100 MB IndexedDB Hydration (Automatic across all devices)
   useEffect(() => {
+    // 0. Hydrate offline 100 MB IndexedDB vault into memory/localStorage
+    storageService.hydrateFromIndexedDB().then(() => {
+      refreshData();
+    }).catch(() => {});
+
     // 1. Initial sync: pull existing cloud data and upload any pending local closings
     syncWithCloud().catch(err => console.warn('Initial cloud sync error:', err));
 

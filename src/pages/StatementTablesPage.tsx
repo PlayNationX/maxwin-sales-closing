@@ -1818,7 +1818,7 @@ export const StatementTablesPage: React.FC<StatementTablesPageProps> = ({
                   <label className="text-[11px] font-bold text-apple-gray-500 block mb-1">Invoice / Bill Ref</label>
                   <input
                     type="text"
-                    placeholder="e.g. QMP-208914"
+                    placeholder="e.g. INV-208914"
                     value={purInv}
                     onChange={e => setPurInv(e.target.value)}
                     className="w-full h-9 px-3 rounded-xl border border-apple-gray-300 dark:border-apple-gray-700 bg-white dark:bg-apple-gray-900"

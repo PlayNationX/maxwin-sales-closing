@@ -22,7 +22,7 @@ export const CustomerPendingPicker: React.FC<CustomerPendingPickerProps> = ({
   selectedCustomer,
   onSelectCustomer,
   onClearCustomer,
-  placeholder = 'Search customer name (e.g. TIMOOR, LULU)...',
+  placeholder = 'Search customer name...',
   label = 'Select Customer First',
   savedCustomers = [],
   disabled = false,

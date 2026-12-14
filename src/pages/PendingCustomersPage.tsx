@@ -422,7 +422,7 @@ export const PendingCustomersPage: React.FC<PendingCustomersPageProps> = ({ onNa
             importedEntries.push({
               customer: rawCustomer,
               invoice_no: rawInv || 'N/A',
-              salesman: rawSalesman || 'JOHN',
+              salesman: rawSalesman || '',
               date: parsedDate || currentDate,
               amount: rawAmt,
               notes: rawNotes || undefined
